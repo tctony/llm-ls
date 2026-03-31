@@ -235,6 +235,7 @@ pub(crate) fn build_body(
             request_body.insert("model".to_owned(), Value::String(model));
             request_body.insert("stream".to_owned(), Value::Bool(false));
         }
+        Backend::LlmCrate { .. } => {}
     };
     request_body
 }
@@ -249,6 +250,7 @@ pub(crate) fn build_headers(
         Backend::LlamaCpp { .. } => build_llamacpp_headers(api_token, ide),
         Backend::Ollama { .. } => build_ollama_headers(api_token, ide),
         Backend::OpenAi { .. } => build_openai_headers(api_token, ide),
+        Backend::LlmCrate { .. } => build_api_headers(api_token, ide),
         Backend::Tgi { .. } => build_tgi_headers(api_token, ide),
     }
 }
@@ -259,6 +261,7 @@ pub(crate) fn parse_generations(backend: &Backend, text: &str) -> Result<Vec<Gen
         Backend::LlamaCpp { .. } => parse_llamacpp_text(text),
         Backend::Ollama { .. } => parse_ollama_text(text),
         Backend::OpenAi { .. } => parse_openai_text(text),
+        Backend::LlmCrate { .. } => parse_openai_text(text),
         Backend::Tgi { .. } => parse_tgi_text(text),
     }
 }

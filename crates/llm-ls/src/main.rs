@@ -6,6 +6,7 @@ use custom_types::llm_ls::{
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +26,8 @@ use uuid::Uuid;
 use crate::backend::{build_body, build_headers, parse_generations};
 use crate::document::Document;
 use crate::error::{internal_error, Error, Result};
+use llm::builder::{LLMBackend, LLMBuilder};
+use llm::completion::CompletionRequest;
 
 mod backend;
 mod document;
@@ -238,6 +241,51 @@ async fn request_completion(
     params: &GetCompletionsParams,
 ) -> Result<Vec<Generation>> {
     let t = Instant::now();
+    if let Backend::LlmCrate { provider } = &params.backend {
+        let mut builder = LLMBuilder::new()
+            .backend(LLMBackend::from_str(provider).map_err(|_| Error::UnknownBackend(provider.clone()))?)
+            .model(params.model.clone());
+        if let Some(api_token) = &params.api_token {
+            builder = builder.api_key(api_token.clone());
+        }
+        if let Some(temp) = params.request_body.get("temperature").and_then(|v| v.as_f64()) {
+            builder = builder.temperature(temp as f32);
+        }
+        if let Some(max_tokens) = params
+            .request_body
+            .get("max_new_tokens")
+            .and_then(|v| v.as_u64())
+        {
+            builder = builder.max_tokens(max_tokens as u32);
+        }
+        let provider = builder.build().map_err(|err| Error::UnknownBackend(err.to_string()))?;
+        let completion_request = CompletionRequest {
+            prompt,
+            max_tokens: params
+                .request_body
+                .get("max_new_tokens")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+            temperature: params
+                .request_body
+                .get("temperature")
+                .and_then(|v| v.as_f64())
+                .map(|v| v as f32),
+        };
+        let response = provider
+            .complete(&completion_request)
+            .await
+            .map_err(|err| Error::UnknownBackend(err.to_string()))?;
+        let time = t.elapsed().as_millis();
+        info!(
+            model = params.model,
+            compute_generations_ms = time,
+            "computed llm-crate generation in {time} ms"
+        );
+        return Ok(vec![Generation {
+            generated_text: sanitize_generated_text(response.text),
+        }]);
+    }
 
     let json = build_body(
         &params.backend,
@@ -270,6 +318,17 @@ async fn request_completion(
         "{model} computed generations in {time} ms"
     );
     Ok(generations)
+}
+
+fn sanitize_generated_text(text: String) -> String {
+    let trimmed = text.trim();
+    if let Some(stripped) = trimmed.strip_prefix("```") {
+        let stripped = stripped.trim_start_matches(|c| c != '\n').trim_start();
+        if let Some(end) = stripped.rfind("```") {
+            return stripped[..end].trim().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 fn format_generations(
@@ -480,6 +539,7 @@ fn build_url(backend: Backend, model: &str, disable_url_path_completion: bool) -
                 url
             }
         }
+        Backend::LlmCrate { .. } => String::new(),
         Backend::Tgi { mut url } => {
             if url.ends_with("/generate") {
                 url

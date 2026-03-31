@@ -57,6 +57,7 @@ tree-sitter-rust = "0.20"
 tree-sitter-scala = "0.20"
 tree-sitter-swift = "0.4"
 tree-sitter-typescript = "0.20"
+llm = { version = "1.3.7", features = ["anthropic", "google", "deepseek", "groq", "cohere", "mistral", "xai", "openai"] }
 
 [dependencies.uuid]
 version = "1.4"

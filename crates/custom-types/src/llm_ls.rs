@@ -76,6 +76,10 @@ pub enum Backend {
     OpenAi {
         url: String,
     },
+    #[serde(rename = "llm-crate")]
+    LlmCrate {
+        provider: String,
+    },
     Tgi {
         url: String,
     },
@@ -103,6 +107,7 @@ impl Backend {
             Self::LlamaCpp { url } => url,
             Self::Ollama { url } => url,
             Self::OpenAi { url } => url,
+            Self::LlmCrate { .. } => String::new(),
             Self::Tgi { url } => url,
         }
     }
