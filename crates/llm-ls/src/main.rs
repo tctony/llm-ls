@@ -258,6 +258,15 @@ async fn request_completion(
         {
             builder = builder.max_tokens(max_tokens as u32);
         }
+        builder = builder.system(
+            "You are a code completion engine. \
+             Continue the code from exactly where it left off. \
+             Output ONLY the code that should be inserted. \
+             Do NOT repeat existing code. \
+             Do NOT add explanations, comments about the code, or markdown formatting. \
+             Do NOT wrap output in code blocks."
+                .to_string(),
+        );
         let provider = builder.build().map_err(|err| Error::UnknownBackend(err.to_string()))?;
         let completion_request = CompletionRequest {
             prompt,
