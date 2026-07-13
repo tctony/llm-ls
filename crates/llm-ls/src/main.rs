@@ -141,6 +141,68 @@ struct LlmService {
     position_encoding: Arc<RwLock<document::PositionEncodingKind>>,
 }
 
+const INSTRUCTION_PREFIX: &str =
+    "Fill in the gap between Prefix and Suffix. Return only the code to insert.\n\nPrefix:\n";
+const INSTRUCTION_SUFFIX: &str = "\n\nSuffix:\n";
+const INSTRUCTION_COMPLETION: &str = "\n\nCompletion:\n";
+const INSTRUCTION_TEMPLATE: &str = concat!(
+    "Fill in the gap between Prefix and Suffix. Return only the code to insert.\n\nPrefix:\n",
+    "\n\nSuffix:\n",
+    "\n\nCompletion:\n",
+);
+
+fn count_tokens(text: &str, tokenizer: Option<&Tokenizer>) -> Result<usize> {
+    match tokenizer {
+        Some(tokenizer) => Ok(tokenizer.encode(text, false)?.len()),
+        None => Ok(text.len()),
+    }
+}
+
+fn select_context(
+    pos: Position,
+    text: &Rope,
+    tokenizer: Option<&Tokenizer>,
+    mut remaining_token_count: usize,
+) -> Result<(String, String)> {
+    let mut before_iter = text.lines_at(pos.line as usize + 1).reversed();
+    let mut after_iter = text.lines_at(pos.line as usize);
+    let mut before_line = before_iter.next();
+    if let Some(line) = before_line {
+        let col = (pos.character as usize).clamp(0, line.len_chars());
+        before_line = Some(line.slice(0..col));
+    }
+    let mut after_line = after_iter.next();
+    if let Some(line) = after_line {
+        let col = (pos.character as usize).clamp(0, line.len_chars());
+        after_line = Some(line.slice(col..));
+    }
+
+    let mut before = vec![];
+    let mut after = String::new();
+    while before_line.is_some() || after_line.is_some() {
+        if let Some(line) = before_line.take() {
+            let line = line.to_string();
+            let tokens = count_tokens(&line, tokenizer)?;
+            if tokens <= remaining_token_count {
+                remaining_token_count -= tokens;
+                before.push(line);
+                before_line = before_iter.next();
+            }
+        }
+        if let Some(line) = after_line.take() {
+            let line = line.to_string();
+            let tokens = count_tokens(&line, tokenizer)?;
+            if tokens <= remaining_token_count {
+                remaining_token_count -= tokens;
+                after.push_str(&line);
+                after_line = after_iter.next();
+            }
+        }
+    }
+
+    Ok((before.into_iter().rev().collect::<Vec<_>>().join(""), after))
+}
+
 fn build_prompt(
     pos: Position,
     text: &Rope,
@@ -149,90 +211,36 @@ fn build_prompt(
     context_window: usize,
 ) -> Result<String> {
     let t = Instant::now();
-    if fim.enabled {
-        let mut remaining_token_count = context_window - 3; // account for FIM tokens
-        let mut before_iter = text.lines_at(pos.line as usize + 1).reversed();
-        let mut after_iter = text.lines_at(pos.line as usize);
-        let mut before_line = before_iter.next();
-        if let Some(line) = before_line {
-            let col = (pos.character as usize).clamp(0, line.len_chars());
-            before_line = Some(line.slice(0..col));
-        }
-        let mut after_line = after_iter.next();
-        if let Some(line) = after_line {
-            let col = (pos.character as usize).clamp(0, line.len_chars());
-            after_line = Some(line.slice(col..));
-        }
-        let mut before = vec![];
-        let mut after = String::new();
-        while before_line.is_some() || after_line.is_some() {
-            if let Some(before_line) = before_line {
-                let before_line = before_line.to_string();
-                let tokens = if let Some(tokenizer) = tokenizer.clone() {
-                    tokenizer.encode(before_line.clone(), false)?.len()
-                } else {
-                    before_line.len()
-                };
-                if tokens > remaining_token_count {
-                    break;
-                }
-                remaining_token_count -= tokens;
-                before.push(before_line);
-            }
-            if let Some(after_line) = after_line {
-                let after_line = after_line.to_string();
-                let tokens = if let Some(tokenizer) = tokenizer.clone() {
-                    tokenizer.encode(after_line.clone(), false)?.len()
-                } else {
-                    after_line.len()
-                };
-                if tokens > remaining_token_count {
-                    break;
-                }
-                remaining_token_count -= tokens;
-                after.push_str(&after_line);
-            }
-            before_line = before_iter.next();
-            after_line = after_iter.next();
-        }
-        let prompt = format!(
+    let tokenizer = tokenizer.as_deref();
+    let prompt = if fim.enabled {
+        let marker_overhead = count_tokens(&fim.prefix, tokenizer)?
+            + count_tokens(&fim.suffix, tokenizer)?
+            + count_tokens(&fim.middle, tokenizer)?;
+        let remaining_token_count = context_window.checked_sub(marker_overhead).ok_or(
+            Error::PromptOverheadExceedsContextWindow {
+                overhead: marker_overhead,
+                context_window,
+            },
+        )?;
+        let (before, after) = select_context(pos, text, tokenizer, remaining_token_count)?;
+        format!(
             "{}{}{}{}{}",
-            fim.prefix,
-            before.into_iter().rev().collect::<Vec<_>>().join(""),
-            fim.suffix,
-            after,
-            fim.middle
-        );
-        let time = t.elapsed().as_millis();
-        info!(prompt, build_prompt_ms = time, "built prompt in {time} ms");
-        Ok(prompt)
+            fim.prefix, before, fim.suffix, after, fim.middle
+        )
     } else {
-        let mut remaining_token_count = context_window;
-        let mut before = vec![];
-        let mut first = true;
-        for mut line in text.lines_at(pos.line as usize + 1).reversed() {
-            if first {
-                let col = (pos.character as usize).clamp(0, line.len_chars());
-                line = line.slice(0..col);
-                first = false;
-            }
-            let line = line.to_string();
-            let tokens = if let Some(tokenizer) = tokenizer.clone() {
-                tokenizer.encode(line.clone(), false)?.len()
-            } else {
-                line.len()
-            };
-            if tokens > remaining_token_count {
-                break;
-            }
-            remaining_token_count -= tokens;
-            before.push(line);
-        }
-        let prompt = before.into_iter().rev().collect::<Vec<_>>().join("");
-        let time = t.elapsed().as_millis();
-        info!(prompt, build_prompt_ms = time, "built prompt in {time} ms");
-        Ok(prompt)
-    }
+        let instruction_overhead = count_tokens(INSTRUCTION_TEMPLATE, tokenizer)?;
+        let remaining_token_count = context_window.checked_sub(instruction_overhead).ok_or(
+            Error::PromptOverheadExceedsContextWindow {
+                overhead: instruction_overhead,
+                context_window,
+            },
+        )?;
+        let (before, after) = select_context(pos, text, tokenizer, remaining_token_count)?;
+        format!("{INSTRUCTION_PREFIX}{before}{INSTRUCTION_SUFFIX}{after}{INSTRUCTION_COMPLETION}")
+    };
+    let time = t.elapsed().as_millis();
+    info!(prompt, build_prompt_ms = time, "built prompt in {time} ms");
+    Ok(prompt)
 }
 
 async fn request_completion(
@@ -866,5 +874,125 @@ async fn main() {
     } else {
         let (stdin, stdout) = (tokio::io::stdin(), tokio::io::stdout());
         Server::new(stdin, stdout, socket).serve(service).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fim(enabled: bool) -> FimParams {
+        FimParams {
+            enabled,
+            prefix: "[P]".to_owned(),
+            suffix: "[S]".to_owned(),
+            middle: "[M]".to_owned(),
+        }
+    }
+
+    fn prompt(text: &str, pos: Position, fim: &FimParams, context_window: usize) -> String {
+        build_prompt(pos, &Rope::from_str(text), fim, None, context_window).unwrap()
+    }
+
+    #[test]
+    fn native_fim_preserves_marker_order() {
+        let prompt = prompt("alpha\nbeta\ngamma", Position::new(1, 2), &fim(true), 1024);
+
+        assert_eq!(prompt, "[P]alpha\nbe[S]ta\ngamma[M]");
+    }
+
+    #[test]
+    fn instruction_prompt_includes_both_sides_and_ignores_markers() {
+        let prompt = prompt("alpha\nbeta\ngamma", Position::new(1, 2), &fim(false), 1024);
+
+        assert_eq!(
+            prompt,
+            "Fill in the gap between Prefix and Suffix. Return only the code to insert.\n\nPrefix:\n\
+             alpha\nbe\n\nSuffix:\nta\ngamma\n\nCompletion:\n"
+        );
+        assert!(!prompt.contains("[P]"));
+        assert!(!prompt.contains("[S]"));
+        assert!(!prompt.contains("[M]"));
+    }
+
+    #[test]
+    fn instruction_prompt_splits_the_cursor_line_exactly() {
+        let prompt = prompt("let value = 42;", Position::new(0, 10), &fim(false), 1024);
+
+        assert_eq!(
+            prompt,
+            "Fill in the gap between Prefix and Suffix. Return only the code to insert.\n\nPrefix:\n\
+             let value \n\nSuffix:\n= 42;\n\nCompletion:\n"
+        );
+    }
+
+    #[test]
+    fn instruction_prompt_reserves_template_budget() {
+        let prompt = prompt(
+            "ab",
+            Position::new(0, 1),
+            &fim(false),
+            INSTRUCTION_PREFIX.len() + INSTRUCTION_SUFFIX.len() + INSTRUCTION_COMPLETION.len() + 1,
+        );
+
+        assert_eq!(
+            prompt,
+            "Fill in the gap between Prefix and Suffix. Return only the code to insert.\n\nPrefix:\na\n\nSuffix:\n\n\nCompletion:\n"
+        );
+    }
+
+    #[test]
+    fn oversized_suffix_does_not_stop_prefix_collection() {
+        let (before, after) = select_context(
+            Position::new(1, 1),
+            &Rope::from_str("a\nx123456789"),
+            None,
+            3,
+        )
+        .unwrap();
+
+        assert_eq!(before, "a\nx");
+        assert_eq!(after, "");
+    }
+
+    #[test]
+    fn oversized_prefix_does_not_stop_suffix_collection() {
+        let (before, after) = select_context(
+            Position::new(0, 10),
+            &Rope::from_str("abcdefghijz"),
+            None,
+            1,
+        )
+        .unwrap();
+
+        assert_eq!(before, "");
+        assert_eq!(after, "z");
+    }
+
+    #[test]
+    fn fim_prompt_reserves_actual_marker_budget() {
+        assert_eq!(
+            prompt("ab", Position::new(0, 1), &fim(true), 10),
+            "[P]a[S][M]"
+        );
+    }
+
+    #[test]
+    fn prompt_overhead_must_fit_context_window() {
+        for (fim, context_window) in [
+            (fim(true), "[P][S][M]".len() - 1),
+            (fim(false), INSTRUCTION_TEMPLATE.len() - 1),
+        ] {
+            assert!(matches!(
+                build_prompt(
+                    Position::new(0, 1),
+                    &Rope::from_str("ab"),
+                    &fim,
+                    None,
+                    context_window,
+                ),
+                Err(Error::PromptOverheadExceedsContextWindow { .. })
+            ));
+        }
     }
 }

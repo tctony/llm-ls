@@ -39,6 +39,11 @@ pub enum Error {
     Ollama(crate::backend::APIError),
     #[error("openai error: {0}")]
     OpenAI(crate::backend::OpenAIError),
+    #[error("prompt overhead {overhead} exceeds context window {context_window}")]
+    PromptOverheadExceedsContextWindow {
+        overhead: usize,
+        context_window: usize,
+    },
     #[error("index out of bounds: {0}")]
     OutOfBoundIndexing(usize),
     #[error("line out of bounds: {0} >= {1}")]

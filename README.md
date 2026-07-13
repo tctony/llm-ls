@@ -11,9 +11,17 @@ The goal of llm-ls is to provide a common platform for IDE extensions to be buil
 
 ### Prompt
 
-Uses the current file as context to generate the prompt. Can use "fill in the middle" or not depending on your needs.
+Uses the current file as context to generate the prompt. FIM mode controls how that context is rendered:
 
-It also makes sure that you are within the context window of the model by tokenizing the prompt.
+- With `fim.enabled: true`, llm-ls preserves native FIM formatting: `prefix`, code before the cursor,
+  `suffix`, code after the cursor, then `middle`.
+- With `fim.enabled: false`, llm-ls ignores the caller's marker strings and sends a built-in English
+  instruction prompt. It labels the code before and after the cursor as `Prefix` and `Suffix`, asks the
+  model to fill the cursor gap, and requests only the insertion code.
+
+Both modes select alternating context from before and after the cursor. llm-ls accounts for prompt
+markers or instruction text when fitting context into the model's context window, using the tokenizer
+when available.
 
 ### Telemetry
 
