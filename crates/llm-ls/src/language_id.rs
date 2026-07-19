@@ -66,7 +66,7 @@ impl From<&str> for LanguageId {
     fn from(value: &str) -> Self {
         match value {
             "c" => Self::C,
-            "cpp" => Self::Cpp,
+            "c++" | "cpp" => Self::Cpp,
             "csharp" => Self::CSharp,
             "elixir" => Self::Elixir,
             "erlang" => Self::Erlang,
@@ -97,5 +97,15 @@ impl From<&str> for LanguageId {
 impl From<String> for LanguageId {
     fn from(value: String) -> Self {
         Self::from(value.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_plus_plus_is_a_cpp_alias() {
+        assert!(matches!(LanguageId::from("c++"), LanguageId::Cpp));
     }
 }

@@ -74,6 +74,14 @@ fn should_complete(document: &Document, position: Position) -> Result<Completion
         warn!("Document is empty");
         return Ok(CompletionType::Empty);
     }
+    let line = document
+        .text
+        .get_line(row)
+        .ok_or(Error::OutOfBoundLine(row, document.text.len_lines()))?;
+    let after_cursor = line.slice(column.min(line.len_chars())..);
+    if after_cursor.chars().all(char::is_whitespace) {
+        return Ok(CompletionType::MultiLine);
+    }
     if let Some(tree) = &document.tree {
         let current_node = tree.root_node().descendant_for_point_range(
             tree_sitter::Point { row, column },
@@ -920,6 +928,30 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn completion_at_end_of_line_is_multiline() {
+        let document = Document::open("unknown", "let value = 42;\n")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            should_complete(&document, Position::new(0, 15)).unwrap(),
+            CompletionType::MultiLine
+        );
+    }
+
+    #[tokio::test]
+    async fn completion_in_the_middle_of_a_line_is_single_line() {
+        let document = Document::open("unknown", "let value = 42;\n")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            should_complete(&document, Position::new(0, 9)).unwrap(),
+            CompletionType::SingleLine
+        );
+    }
 
     fn fim(enabled: bool) -> FimParams {
         FimParams {
