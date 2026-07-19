@@ -5,10 +5,11 @@ use custom_types::llm_ls::{
 };
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokenizers::Tokenizer;
@@ -27,6 +28,7 @@ use crate::backend::{build_body, build_headers, parse_generations};
 use crate::document::Document;
 use crate::error::{internal_error, Error, Result};
 use llm::builder::{LLMBackend, LLMBuilder};
+use llm::chat::ChatMessage;
 use llm::completion::CompletionRequest;
 
 mod backend;
@@ -249,14 +251,26 @@ async fn request_completion(
     params: &GetCompletionsParams,
 ) -> Result<Vec<Generation>> {
     let t = Instant::now();
-    if let Backend::LlmCrate { provider } = &params.backend {
+    if let Backend::LlmCrate { provider, url } = &params.backend {
+        let llm_backend =
+            LLMBackend::from_str(provider).map_err(|_| Error::UnknownBackend(provider.clone()))?;
+        let use_openai_responses_chat = llm_backend == LLMBackend::OpenAI;
         let mut builder = LLMBuilder::new()
-            .backend(LLMBackend::from_str(provider).map_err(|_| Error::UnknownBackend(provider.clone()))?)
+            .backend(llm_backend)
             .model(params.model.clone());
+        if use_openai_responses_chat {
+            if let Some(url) = url.as_ref().filter(|url| !url.is_empty()) {
+                builder = builder.base_url(url.clone());
+            }
+        }
         if let Some(api_token) = &params.api_token {
             builder = builder.api_key(api_token.clone());
         }
-        if let Some(temp) = params.request_body.get("temperature").and_then(|v| v.as_f64()) {
+        if let Some(temp) = params
+            .request_body
+            .get("temperature")
+            .and_then(|v| v.as_f64())
+        {
             builder = builder.temperature(temp as f32);
         }
         if let Some(max_tokens) = params
@@ -275,24 +289,43 @@ async fn request_completion(
              Do NOT wrap output in code blocks."
                 .to_string(),
         );
-        let provider = builder.build().map_err(|err| Error::UnknownBackend(err.to_string()))?;
-        let completion_request = CompletionRequest {
-            prompt,
-            max_tokens: params
-                .request_body
-                .get("max_new_tokens")
-                .and_then(|v| v.as_u64())
-                .map(|v| v as u32),
-            temperature: params
-                .request_body
-                .get("temperature")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as f32),
-        };
-        let response = provider
-            .complete(&completion_request)
-            .await
+        if use_openai_responses_chat {
+            let extra_body = llm_crate_openai_extra_body(&params.request_body);
+            if !extra_body.is_empty() {
+                builder = builder.extra_body(extra_body);
+            }
+        }
+        let provider = builder
+            .build()
             .map_err(|err| Error::UnknownBackend(err.to_string()))?;
+        let generated_text = if use_openai_responses_chat {
+            let messages = [ChatMessage::user().content(prompt).build()];
+            provider
+                .chat(&messages)
+                .await
+                .map_err(|err| Error::UnknownBackend(err.to_string()))?
+                .text()
+                .ok_or(Error::LlmResponseMissingText)?
+        } else {
+            let completion_request = CompletionRequest {
+                prompt,
+                max_tokens: params
+                    .request_body
+                    .get("max_new_tokens")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32),
+                temperature: params
+                    .request_body
+                    .get("temperature")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32),
+            };
+            provider
+                .complete(&completion_request)
+                .await
+                .map_err(|err| Error::UnknownBackend(err.to_string()))?
+                .text
+        };
         let time = t.elapsed().as_millis();
         info!(
             model = params.model,
@@ -300,7 +333,7 @@ async fn request_completion(
             "computed llm-crate generation in {time} ms"
         );
         return Ok(vec![Generation {
-            generated_text: sanitize_generated_text(response.text),
+            generated_text: sanitize_generated_text(generated_text),
         }]);
     }
 
@@ -335,6 +368,13 @@ async fn request_completion(
         "{model} computed generations in {time} ms"
     );
     Ok(generations)
+}
+
+fn llm_crate_openai_extra_body(request_body: &Map<String, Value>) -> Map<String, Value> {
+    let mut extra_body = request_body.clone();
+    extra_body.remove("temperature");
+    extra_body.remove("max_new_tokens");
+    extra_body
 }
 
 fn sanitize_generated_text(text: String) -> String {
@@ -994,5 +1034,25 @@ mod tests {
                 Err(Error::PromptOverheadExceedsContextWindow { .. })
             ));
         }
+    }
+
+    #[test]
+    fn openai_extra_body_preserves_responses_parameters() {
+        let request_body = serde_json::from_value(serde_json::json!({
+            "max_new_tokens": 256,
+            "service_tier": "flex",
+            "store": false,
+            "temperature": 0.2
+        }))
+        .unwrap();
+
+        assert_eq!(
+            llm_crate_openai_extra_body(&request_body),
+            serde_json::from_value(serde_json::json!({
+                "service_tier": "flex",
+                "store": false
+            }))
+            .unwrap()
+        );
     }
 }

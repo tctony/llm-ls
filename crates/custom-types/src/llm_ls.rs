@@ -79,6 +79,7 @@ pub enum Backend {
     #[serde(rename = "llm-crate")]
     LlmCrate {
         provider: String,
+        url: Option<String>,
     },
     Tgi {
         url: String,
@@ -107,9 +108,43 @@ impl Backend {
             Self::LlamaCpp { url } => url,
             Self::Ollama { url } => url,
             Self::OpenAi { url } => url,
-            Self::LlmCrate { .. } => String::new(),
+            Self::LlmCrate { url, .. } => url.unwrap_or_default(),
             Self::Tgi { url } => url,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_crate_backend_accepts_an_optional_url() {
+        let backend: Backend = serde_json::from_value(serde_json::json!({
+            "backend": "llm-crate",
+            "provider": "openai",
+            "url": "https://example.com/v1"
+        }))
+        .unwrap();
+
+        assert!(matches!(
+            backend,
+            Backend::LlmCrate {
+                provider,
+                url: Some(url)
+            } if provider == "openai" && url == "https://example.com/v1"
+        ));
+    }
+
+    #[test]
+    fn llm_crate_backend_does_not_require_a_url() {
+        let backend: Backend = serde_json::from_value(serde_json::json!({
+            "backend": "llm-crate",
+            "provider": "google"
+        }))
+        .unwrap();
+
+        assert!(matches!(backend, Backend::LlmCrate { url: None, .. }));
     }
 }
 

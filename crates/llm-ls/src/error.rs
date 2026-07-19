@@ -33,6 +33,8 @@ pub enum Error {
     InvalidRepositoryId,
     #[error("invalid tokenizer path")]
     InvalidTokenizerPath,
+    #[error("LLM provider returned no text")]
+    LlmResponseMissingText,
     #[error("llama.cpp error: {0}")]
     LlamaCpp(crate::backend::APIError),
     #[error("ollama error: {0}")]
